@@ -48,6 +48,9 @@ Consequently:
 - **Do not use `--rc-no-auth` on a non-loopback bind.** It disables
   authentication on the endpoints that access remotes — see
   [`--rc-no-auth`](#rc-no-auth).
+- **A loopback bind is not private.** Without authentication every user and
+  every program on the machine can use the rc, so prefer authentication to
+  `--rc-no-auth` even on `localhost`.
 - **Use authentication and TLS** (`--rc-user`/`--rc-pass` or `--rc-htpasswd`,
   plus `--rc-cert`/`--rc-key`) whenever the port is reachable by anyone you do
   not fully trust, and raise `--rc-min-tls-version`.
@@ -115,12 +118,17 @@ so you can browse to `http://127.0.0.1:5572/` or `http://127.0.0.1:5572/*`
 to see a listing of the remotes.  Objects may be requested from
 remotes using this syntax `http://127.0.0.1:5572/[remote:path]/path/to/object`
 
-Unless the rc server has authentication configured (`--rc-user`/`--rc-pass`
-or `--rc-htpasswd`) or the `--rc-no-auth` flag is set, only remotes already
-present in the config file may be served this way. Inline remotes (e.g.
-`[:webdav,url=...:]`), connection string parameters and bare local paths are
-rejected, since instantiating them from an unauthenticated request could run
-commands or read arbitrary local files.
+Only remotes already present in the config file, and local paths (e.g.
+`[/path/to/dir]`), may be served this way. Inline remotes (e.g.
+`[:webdav,url=...:]`) and connection string parameters are always
+rejected, since instantiating them could run commands, and a web page
+can make a browser send requests like these to any rc server the
+browser can reach. The exception is `[:local:/path/to/dir]` without
+parameters, which is treated as a local path.
+
+Local paths are only served if the rc server has authentication
+configured (`--rc-user`/`--rc-pass` or `--rc-htpasswd`) or the
+`--rc-no-auth` flag is set.
 
 Default Off.
 
@@ -187,7 +195,51 @@ is served from if it is not set explicitly.
 Setting this to `*` allows any origin which is a security risk on an
 authenticated server.
 
+POST requests which a browser marks as coming from a different origin
+(with the `Sec-Fetch-Site` or `Origin` headers) are refused unless the
+origin is the one set here. This stops web pages driving the rc from
+the user's browser. Clients which aren't browsers, such as `rclone rc`
+and `curl`, don't send these headers and aren't affected. Nor are
+requests with `Content-Type: application/json` as browsers won't send
+those from a different origin unless it is the one set here, or
+requests with no `Sec-Fetch-Site` header whose `Origin` isn't `http` or
+`https` (for example `tauri://localhost`) as those come from desktop
+apps rather than web pages. Setting this to `*` disables the check.
+
+GET requests marked in the same way can only use
+[`--rc-serve`](#rc-serve) on remotes in the config file, as if the
+server had no authentication.
+
+A reverse proxy which changes the `Host` header can make requests from
+pages served through it look like they come from a different origin. If
+so set this flag to the origin the browser uses.
+
 Default is off (no CORS).
+
+### --rc-allow-host=NAME
+
+When the rc has no authentication (no `--rc-user`, `--rc-htpasswd`
+etc, including when `--rc-no-auth` is in use) plain HTTP requests
+arriving on a loopback address are refused unless the `Host` header is
+an IP address, `localhost` or a subdomain of `localhost`. This stops
+DNS rebinding attacks, where a web page points its own domain at
+127.0.0.1 so it can read the rc's responses.
+
+Use this flag (which may be repeated) to accept another name, for
+example one set in `/etc/hosts` or passed on by a reverse proxy on the
+same machine. Use `--rc-allow-host "*"` to accept any name.
+
+Alternatively a reverse proxy can be configured to send a `Host`
+header of `localhost`, or the address it connects to rclone on, in
+which case this flag isn't needed. If browsers use the rc through the
+proxy then see [`--rc-allow-origin`](#rc-allow-origin).
+
+Requests over TLS, unix sockets or to non-loopback addresses are not
+checked.
+
+Nor are requests when `--rc-user-from-header` is in use. Rclone then
+trusts anything which can connect to it and set that header, so make
+sure only the reverse proxy can, for example by using a unix socket.
 
 ### --rc-web-fetch-url
 
@@ -232,8 +284,29 @@ If this is set then no authorisation will be required on the server to
 use these methods.  The alternative is to use `--rc-user` and
 `--rc-pass` and use these credentials in the request.
 
+**Warning:** with this flag anything which can connect to the rc port
+can use the whole API, which is equivalent to shell access as the user
+running rclone - see [Security](#security). On the default
+`localhost` bind that means every user and every program on the
+machine, not just you. Never use it on an address reachable from the
+network.
+
+Rclone refuses requests which it can tell come from web pages open in
+a browser on the machine (see [`--rc-allow-origin`](#rc-allow-origin)
+and [`--rc-allow-host`](#rc-allow-host-name)) but it can't tell other
+local callers apart. If you don't want to manage a password then a
+unix socket in a directory only you can access (e.g.
+`--rc-addr unix:///run/user/1000/rclone.sock`) is a safer alternative.
+
+The DNS rebinding protection of `--rc-allow-host` only applies to
+connections arriving on a loopback address. It does not protect rclone
+running in a container with a published port (e.g.
+`docker run -p 127.0.0.1:5572:5572`) as those connections arrive on the
+container's own address, so always use authentication there.
+
 Without authorisation or this flag, POST request bodies are limited to
-64 KiB.
+64 KiB and [config](#setting-config-flags-with-_config) and
+[filter](#setting-filter-flags-with-_filter) options are ignored.
 
 Default Off.
 
@@ -645,23 +718,26 @@ These consist of arrays of `Option` blocks. These have the following
 format. Each block describes a single option.
 
 | Field | Type | Optional | Description |
-|-------|------|----------|-------------|
-| Name       | string     | N | name of the option in snake_case |
-| FieldName  | string     | N | name of the field used in the rc - if blank use Name. May contain "." for nested fields. |
-| Help       | string     | N | help, started with a single sentence on a single line |
-| Groups     | string     | Y | groups this option belongs to - comma separated string for options classification |
-| Provider   | string     | Y | set to filter on provider |
-| Default    | any        | N | default value, if set (and not to nil or "") then Required does nothing |
-| Value      | any        | N | value to be set by flags |
-| Examples   | Examples   | Y | predefined values that can be selected from list (multiple-choice option) |
-| ShortOpt   | string     | Y | the short command line option for this |
-| Hide       | Visibility | N | if non zero, this option is hidden from the configurator or the command line |
-| Required   | bool       | N | this option is required, meaning value cannot be empty unless there is a default |
-| IsPassword | bool       | N | set if the option is a password |
-| NoPrefix   | bool       | N | set if the option for this should not use the backend prefix |
-| Advanced   | bool       | N | set if this is an advanced config option |
-| Exclusive  | bool       | N | set if the answer can only be one of the examples (empty string allowed unless Required or Default is set) |
-| Sensitive  | bool       | N | set if this option should be redacted when using `rclone config redacted` |
+| --- | --- | --- | --- |
+| Name | string | N | name of the option in snake_case |
+| FieldName | string | N | name of the field used in the rc - if blank use Name. May contain "." for nested fields. |
+| Help | string | N | help, started with a single sentence on a single line |
+| Groups | string | Y | groups this option belongs to - comma separated string for options classification |
+| Provider | string | Y | set to filter on provider |
+| Default | any | N | default value, if set (and not to nil or "") then Required does nothing |
+| Value | any | N | value to be set by flags |
+| Examples | [Examples](#option-examples) | Y | predefined values that can be selected from list (multiple-choice option) |
+| ShortOpt | string | Y | the short command line option for this |
+| Hide | [Visibility](#option-visibility) | N | if non zero, this option is hidden from the configurator or the command line |
+| Required | bool | N | this option is required, meaning value cannot be empty unless there is a default |
+| IsPassword | bool | N | set if the option is a password |
+| NoPrefix | bool | N | set if the option for this should not use the backend prefix |
+| Advanced | bool | N | set if this is an advanced config option |
+| Exclusive | bool | N | set if the answer can only be one of the examples (empty string allowed unless Required or Default is set) |
+| Sensitive | bool | N | set if this option should be redacted when using `rclone config redacted` |
+| DefaultStr | string | N | Default rendered as a string for display, eg "NOTICE" when Default is 5 for `log_level` - sizes may be rounded so don't use this to set the option |
+| ValueStr | string | N | Value, or Default if Value isn't set, rendered as a string which can be used to set the option |
+| Type | string | N | name of the type of the option, eg "string", "bool", "Duration", "SizeSuffix" or "stringArray" |
 
 An example of this might be the `--log-level` flag. Note that the
 `Name` of the option becomes the command line flag with `_` replaced
@@ -703,6 +779,31 @@ Note that the `Help` may be multiple lines separated by `\n`. The
 first line will always be a short sentence and this is the sentence
 shown when running `rclone help flags`.
 
+#### Examples {#option-examples}
+
+`Examples` is an array of objects with these fields:
+
+| Field | Type | Optional | Description |
+| ----- | ---- | --- | --- |
+| Value | string | N | the value to set the option to |
+| Help | string | N | help for this value, may be blank |
+| Provider | string | Y | set to filter on provider in the same way as the `Provider` field of the option |
+
+A `Provider` filter is a comma separated list of providers the item
+applies to, or if it starts with `!` a list of providers it doesn't
+apply to. If it is blank it applies to all providers.
+
+#### Visibility {#option-visibility}
+
+`Hide` is a `Visibility` which is an integer bit mask:
+
+| Value | Meaning |
+| --- | --- |
+| 0 | shown everywhere |
+| 1 | hidden from the command line |
+| 2 | hidden from the configurator |
+| 3 | hidden from both |
+
 ## Specifying remotes to work on
 
 Remotes are specified with the `fs=`, `srcFs=`, `dstFs=`
@@ -712,7 +813,7 @@ The parameters can be a string as per the rest of rclone, eg
 `s3:bucket/path` or `:sftp:/my/dir`. They can also be specified as
 JSON blobs.
 
-If specifying a JSON blob it should be a object mapping strings to
+If specifying a JSON blob it should be an object mapping strings to
 strings. These values will be used to configure the remote. There are
 3 special values which may be set:
 
@@ -949,7 +1050,16 @@ See the [config paths](/commands/rclone_config_paths/) command for more informat
 ### config/providers: Shows how providers are configured in the config file. {#config-providers}
 
 Returns a JSON object:
-- providers - array of objects
+- providers - array of objects, one for each backend, with these keys
+    - Name - name of the backend, used as the type in the config file
+    - Description - description of the backend
+    - Prefix - prefix for the backend's command line flags
+    - Options - array of Option blocks for the backend's config
+    - CommandHelp - array of backend commands, each with Name, Short, Long and Opts
+    - Aliases - other names this backend is known by
+    - Hide - set if this backend shouldn't be shown in the configurator
+    - MetadataInfo - help about the metadata this backend supports, with System and Help keys, or null
+    - Overview - object describing the backend, e.g. its Tier, Features and Hashes
 
 See the [config providers](/commands/rclone_config_providers/) command
 for more information on the above.
@@ -1426,7 +1536,7 @@ Returns
 This takes the following parameters:
 
 - concurrency - int - do this many commands concurrently. Defaults to `--transfers` if not set.
-- inputs - an list of inputs to the commands with an extra `_path` parameter
+- inputs - a list of inputs to the commands with an extra `_path` parameter
 
 ```json
 {
@@ -2179,7 +2289,7 @@ Useful for testing error handling.
 
 **Authentication is not required for this call.**
 
-### rc/fatal: This returns an fatal error {#rc-fatal}
+### rc/fatal: This returns a fatal error {#rc-fatal}
 
 This returns an error with the input as part of its error string.
 Useful for testing error handling.
@@ -2852,10 +2962,16 @@ profiling tools on the same port.
 The profiling endpoints follow the same authentication rules as the
 rest of the rc: they are only served if authentication has been set up
 (`--rc-user`/`--rc-pass` or `--rc-htpasswd`) or the
-[`--rc-no-auth`](#rc-no-auth) flag is in use. For debugging on the
-default localhost port the easiest thing is to use `--rc --rc-no-auth`
-(but see the warning about using `--rc-no-auth` on a non-loopback
-bind).
+[`--rc-no-auth`](#rc-no-auth) flag is in use.
+
+The safest way is to set `--rc-user` and `--rc-pass` and put them in
+the URLs below, e.g.
+`go tool pprof -web http://user:pass@localhost:5572/debug/pprof/heap`.
+
+For a short debugging session on the default localhost port
+`--rc --rc-no-auth` is easier, but read the warning under
+[`--rc-no-auth`](#rc-no-auth) first: while rclone is running every
+user and every program on the machine can control it.
 
 To use these, first [install go](https://golang.org/doc/install).
 

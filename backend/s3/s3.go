@@ -496,7 +496,7 @@ It reads the following items from the response for a single part PUT:
 
 For multipart uploads these items aren't read.
 
-If an source object of unknown length is uploaded then rclone **will** do a
+If a source object of unknown length is uploaded then rclone **will** do a
 HEAD request.
 
 Setting this flag increases the chance for undetected upload failures,
@@ -839,8 +839,9 @@ use |-vv| to see the debug level logs.
 			Default:  sdkLogMode(0),
 			Advanced: true,
 		}, {
-			Name: "ibm_api_key",
-			Help: "IBM API Key to be used to obtain IAM token",
+			Name:      "ibm_api_key",
+			Help:      "IBM API Key to be used to obtain IAM token",
+			Sensitive: true,
 		}, {
 			Name: "ibm_resource_instance_id",
 			Help: "IBM service instance id",
