@@ -114,9 +114,9 @@ require (
 
 require (
 	github.com/aead/ecdh v0.2.0
-	github.com/aliyun/alibabacloud-oss-go-sdk-v2 v1.5.3
+	github.com/aliyun/alibabacloud-oss-go-sdk-v2 v1.6.2
 	github.com/andreburgaud/crypt2go v1.8.0
-	github.com/pierrec/lz4/v4 v4.1.28
+	github.com/pierrec/lz4/v4 v4.1.35
 )
 
 require (
